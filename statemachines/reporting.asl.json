@@ -1,0 +1,151 @@
+{
+  "Comment": "Reporting workflow: started by EventBridge Scheduler",
+  "StartAt": "CollectStatistics",
+  "TimeoutSeconds": 600,
+  "States": {
+    "CollectStatistics": {
+      "Type": "Parallel",
+      "Comment": "Registrations and sections are read from different tables, independently",
+      "Branches": [
+        {
+          "StartAt": "CollectRegistrationStats",
+          "States": {
+            "CollectRegistrationStats": {
+              "Type": "Task",
+              "Resource": "${CollectRegistrationStatsFunctionArn}",
+              "TimeoutSeconds": 90,
+              "Parameters": {
+                "semester.$": "$.semester",
+                "retryCount.$": "$$.State.RetryCount"
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "TransientServiceError",
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.ClientExecutionTimeoutException",
+                    "Lambda.TooManyRequestsException",
+                    "Lambda.Unknown",
+                    "Sandbox.Timedout",
+                    "States.Timeout"
+                  ],
+                  "IntervalSeconds": 2,
+                  "BackoffRate": 2,
+                  "MaxAttempts": 4,
+                  "MaxDelaySeconds": 30,
+                  "JitterStrategy": "FULL"
+                }
+              ],
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "CollectSectionStats",
+          "States": {
+            "CollectSectionStats": {
+              "Type": "Task",
+              "Resource": "${CollectSectionStatsFunctionArn}",
+              "TimeoutSeconds": 90,
+              "Parameters": {
+                "semester.$": "$.semester",
+                "retryCount.$": "$$.State.RetryCount"
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "TransientServiceError",
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.ClientExecutionTimeoutException",
+                    "Lambda.TooManyRequestsException",
+                    "Lambda.Unknown",
+                    "Sandbox.Timedout",
+                    "States.Timeout"
+                  ],
+                  "IntervalSeconds": 2,
+                  "BackoffRate": 2,
+                  "MaxAttempts": 4,
+                  "MaxDelaySeconds": 30,
+                  "JitterStrategy": "FULL"
+                }
+              ],
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultSelector": {
+        "registrations.$": "$[0]",
+        "sections.$": "$[1]"
+      },
+      "ResultPath": "$.stats",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ReportFailed"
+        }
+      ],
+      "Next": "GenerateReport"
+    },
+    "GenerateReport": {
+      "Type": "Task",
+      "Comment": "Combine the statistics and store the report in S3",
+      "Resource": "${GenerateReportFunctionArn}",
+      "TimeoutSeconds": 20,
+      "Parameters": {
+        "semester.$": "$.semester",
+        "generatedAt.$": "$$.Execution.StartTime",
+        "registrationStats.$": "$.stats.registrations",
+        "sectionStats.$": "$.stats.sections",
+        "retryCount.$": "$$.State.RetryCount"
+      },
+      "ResultPath": "$.report",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "TransientServiceError",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.Unknown",
+            "Sandbox.Timedout",
+            "States.Timeout"
+          ],
+          "IntervalSeconds": 2,
+          "BackoffRate": 2,
+          "MaxAttempts": 4,
+          "MaxDelaySeconds": 30,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ReportFailed"
+        }
+      ],
+      "Next": "ReportStored"
+    },
+    "ReportStored": {
+      "Type": "Succeed",
+      "OutputPath": "$.report"
+    },
+    "ReportFailed": {
+      "Type": "Fail",
+      "Error": "ReportFailed",
+      "Cause": "The report could not be generated. The next scheduled run tries again."
+    }
+  }
+}
