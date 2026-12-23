@@ -8,6 +8,18 @@ Parameters:
     AllowedValues: ["true", "false"]
     Default: "false"
     Description: Lets a request simulate service failures (test scenarios T9 and T10)
+  ReportSemester:
+    Type: String
+    Default: 2026-FALL
+    Description: Semester covered by the scheduled report
+  ReportRate:
+    Type: String
+    Default: rate(5 minutes)
+    Description: Five minutes for the demonstration; use hours or days in production
+  ReportScheduleState:
+    Type: String
+    AllowedValues: [ENABLED, DISABLED]
+    Default: ENABLED
 
 Globals:
   Function:
@@ -15,6 +27,8 @@ Globals:
     CodeUri: src/
     Timeout: 10
     MemorySize: 256
+    LoggingConfig:
+      LogGroup: !Ref FunctionsLogGroup
     Environment:
       Variables:
         STUDENTS_TABLE: !Ref StudentsTable
@@ -203,6 +217,179 @@ Resources:
       Policies:
         - S3WritePolicy: {BucketName: !Ref ReportsBucket}
 
+  # ---------- Logs ----------
+  FunctionsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/${AWS::StackName}/functions"
+      RetentionInDays: 14
+
+  RegistrationWorkflowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}-registration"
+      RetentionInDays: 14
+
+  ReportingWorkflowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}-reporting"
+      RetentionInDays: 14
+
+  # ---------- Workflows ----------
+  RegistrationWorkflow:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachines/registration.asl.json
+      DefinitionSubstitutions:
+        LoadRequestFunctionArn: !GetAtt LoadRequestFunction.Arn
+        ClaimRegistrationFunctionArn: !GetAtt ClaimRegistrationFunction.Arn
+        CheckEligibilityFunctionArn: !GetAtt CheckEligibilityFunction.Arn
+        CheckTuitionFunctionArn: !GetAtt CheckTuitionFunction.Arn
+        CheckPrerequisitesFunctionArn: !GetAtt CheckPrerequisitesFunction.Arn
+        CheckAvailabilityFunctionArn: !GetAtt CheckAvailabilityFunction.Arn
+        ResolveScheduleFunctionArn: !GetAtt ResolveScheduleFunction.Arn
+        EnrollCourseFunctionArn: !GetAtt EnrollCourseFunction.Arn
+        FinalizeRegistrationFunctionArn: !GetAtt FinalizeRegistrationFunction.Arn
+        RecordFailureFunctionArn: !GetAtt RecordFailureFunction.Arn
+        SendNotificationFunctionArn: !GetAtt SendNotificationFunction.Arn
+        RegistrationsTable: !Ref RegistrationsTable
+      Logging:
+        Level: ALL
+        IncludeExecutionData: true
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt RegistrationWorkflowLogGroup.Arn
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref LoadRequestFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref ClaimRegistrationFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref CheckEligibilityFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref CheckTuitionFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref CheckPrerequisitesFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref CheckAvailabilityFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref ResolveScheduleFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref EnrollCourseFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref FinalizeRegistrationFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref RecordFailureFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref SendNotificationFunction}
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt RegistrationsTable.Arn
+        - Statement:
+            - Effect: Allow  # required by Step Functions to deliver logs; these actions have no resource scope
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+              Resource: "*"
+
+  ReportingWorkflow:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachines/reporting.asl.json
+      DefinitionSubstitutions:
+        CollectRegistrationStatsFunctionArn: !GetAtt CollectRegistrationStatsFunction.Arn
+        CollectSectionStatsFunctionArn: !GetAtt CollectSectionStatsFunction.Arn
+        GenerateReportFunctionArn: !GetAtt GenerateReportFunction.Arn
+      Logging:
+        Level: ALL
+        IncludeExecutionData: true
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt ReportingWorkflowLogGroup.Arn
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref CollectRegistrationStatsFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref CollectSectionStatsFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref GenerateReportFunction}
+        - Statement:
+            - Effect: Allow  # required by Step Functions to deliver logs; these actions have no resource scope
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+              Resource: "*"
+
+  # ---------- Event-driven trigger: S3 -> EventBridge -> registration workflow ----------
+  RegistrationUploadedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Starts the registration workflow for new JSON files under incoming/
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket:
+            name: [!Ref IncomingBucket]
+          object:
+            key:
+              - wildcard: incoming/*.json  # one pattern: separate prefix and suffix entries would mean OR
+      Targets:
+        - Id: RegistrationWorkflow
+          Arn: !Ref RegistrationWorkflow
+          RoleArn: !GetAtt RegistrationRuleRole.Arn
+
+  RegistrationRuleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: events.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: StartWorkflow
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref RegistrationWorkflow
+
+  # ---------- Scheduled trigger: EventBridge Scheduler -> reporting workflow ----------
+  ReportSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Generates the registration and occupancy report
+      ScheduleExpression: !Ref ReportRate
+      State: !Ref ReportScheduleState
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Ref ReportingWorkflow
+        RoleArn: !GetAtt ReportScheduleRole.Arn
+        Input: !Sub '{"semester": "${ReportSemester}"}'
+
+  ReportScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: StartWorkflow
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref ReportingWorkflow
+
 Outputs:
   StudentsTable: {Value: !Ref StudentsTable}
   CoursesTable: {Value: !Ref CoursesTable}
@@ -210,3 +397,5 @@ Outputs:
   RegistrationsTable: {Value: !Ref RegistrationsTable}
   IncomingBucket: {Value: !Ref IncomingBucket}
   ReportsBucket: {Value: !Ref ReportsBucket}
+  RegistrationWorkflow: {Value: !Ref RegistrationWorkflow}
+  ReportingWorkflow: {Value: !Ref ReportingWorkflow}
