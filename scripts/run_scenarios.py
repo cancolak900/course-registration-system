@@ -74,7 +74,8 @@ class Stack:
                 if arn not in self.seen:
                     self.seen.add(arn)
                     data = json.loads(self.sfn.describe_execution(executionArn=arn)["input"])
-                    self.by_key.setdefault(data["detail"]["object"]["key"], []).append(arn)
+                    source = data.get("detail", {}).get("object", {}).get("key")  # None: started by hand
+                    self.by_key.setdefault(source, []).append(arn)
             return list(self.by_key.get(key, []))
 
     def upload(self, key, body):
