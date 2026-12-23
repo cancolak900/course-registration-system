@@ -1,0 +1,15 @@
+{
+  "registrationId": "REG-2012",
+  "studentId": "STU-110",
+  "semester": "2026-FALL",
+  "courses": [
+    {
+      "courseId": "SE4458",
+      "sectionId": "01"
+    }
+  ],
+  "testFault": {
+    "operation": "ResolveSchedule",
+    "type": "PERMANENT"
+  }
+}
