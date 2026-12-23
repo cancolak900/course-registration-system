@@ -4,8 +4,7 @@ import json
 import boto3
 from boto3.dynamodb.conditions import Key
 
-from flow import process_file
-from handlers import collect_registration_stats, collect_section_stats, generate_report
+from flow import process_file, run_workflow
 
 SEM = "2026-FALL"
 
@@ -121,12 +120,26 @@ def test_t12_capacity_updated(aws):
     assert enrolled(aws, "SE4430") == 1
 
 
+def test_t10b_failure_in_one_course(aws):
+    result = process_file("t10b_enrollment_failure")
+    assert result["status"] == "FAILED" and "MarkCourseFailed" in result["states"]
+    assert rows(aws, "REG-2017")["ITEM#00"]["rejectionReason"] == "SYSTEM_ERROR"
+    assert enrolled(aws, "SE3355") == 0
+
+
+def test_t14_notification_failure_keeps_registration(aws):
+    result = process_file("t14_notification_failure")
+    assert result["status"] == "APPROVED" and result["states"].count("EnrollCourse") == 1
+    saved = rows(aws, "REG-2016")
+    assert saved["REQUEST"]["notificationStatus"] == "FAILED" and "NOTIFICATION" not in saved
+    assert enrolled(aws, "SE4402") == 1
+
+
 def make_report():
-    event = {"semester": SEM, "generatedAt": "2026-12-24T10:00:00Z"}
-    key = generate_report.handler({
-        **event, "registrationStats": collect_registration_stats.handler(event),
-        "sectionStats": collect_section_stats.handler(event)})["reportKey"]
-    return json.loads(boto3.client("s3").get_object(Bucket="reports", Key=key)["Body"].read())
+    status, _, output = run_workflow("reporting", {"semester": SEM})
+    assert status == "SUCCEEDED"
+    body = boto3.client("s3").get_object(Bucket="reports", Key=output["reportKey"])["Body"].read()
+    return json.loads(body)
 
 
 def test_t13_report(aws):

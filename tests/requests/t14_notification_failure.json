@@ -1,0 +1,15 @@
+{
+  "registrationId": "REG-2016",
+  "studentId": "STU-112",
+  "semester": "2026-FALL",
+  "courses": [
+    {
+      "courseId": "SE4402",
+      "sectionId": "01"
+    }
+  ],
+  "testFault": {
+    "operation": "SendNotification",
+    "type": "PERMANENT"
+  }
+}

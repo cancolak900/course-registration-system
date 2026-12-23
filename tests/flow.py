@@ -1,19 +1,21 @@
-"""Runs the Lambda handlers in the order planned for the Step Functions workflow.
+"""Runs the real workflow definitions locally, with moto as the Step Functions engine.
 
-A local stand-in only: the real orchestration is tested on AWS.
+Lambda tasks call the handlers of this repository directly (see conftest.py).
+Permissions, EventBridge and the scheduler can only be tested on AWS.
 """
 import itertools
 import json
+import re
+import time
 from pathlib import Path
 
 import boto3
 
 from common.errors import ConcurrentUpdateError, TransientServiceError
-from handlers import (check_availability, check_eligibility, check_prerequisites, check_tuition,
-                      claim_registration, enroll_course, finalize_registration, load_request,
-                      record_failure, resolve_schedule, send_notification)
+from handlers import check_availability, check_prerequisites, resolve_schedule
 
-REQUESTS = Path(__file__).parent / "requests"
+ROOT = Path(__file__).parent.parent
+REQUESTS = ROOT / "tests" / "requests"
 _executions = itertools.count(1)
 
 
@@ -42,29 +44,35 @@ def evaluate(request):
     return call(resolve_schedule, {"request": request, "evaluations": evaluations})["items"]
 
 
-def process(body, key="incoming/test.json", execution_id=None):
-    execution_id = execution_id or f"exec-{next(_executions)}"
-    loaded = call(load_request, upload(body, key))
-    request = loaded["request"]
-    claim = call(claim_registration, {"request": request, "executionId": execution_id, "sourceKey": key})
-    if not claim["claimed"]:
-        return {"status": "DUPLICATE", "items": []}
-    try:
-        reasons = loaded["errors"]
-        if not reasons:
-            checks = [call(m, {"request": request}) for m in (check_eligibility, check_tuition)]
-            reasons = [c["reason"] for c in checks if not c["passed"]][:1]
-        if reasons:
-            result = call(finalize_registration, {"request": request, "rejectionReasons": reasons})
-        else:
-            items = [call(enroll_course, {"request": request, "item": i})
-                     if i["status"] == "CANDIDATE" else i for i in evaluate(request)]
-            result = call(finalize_registration, {"request": request, "items": items})
-    except Exception as err:
-        return call(record_failure, {"request": request, "executionId": execution_id,
-                                     "error": {"Error": type(err).__name__, "Cause": str(err)}})
-    call(send_notification, {"request": request, "result": result})
-    return result
+def run_workflow(name, event):
+    """Execute statemachines/<name>.asl.json and return (execution status, visited states, output)."""
+    text = (ROOT / "statemachines" / f"{name}.asl.json").read_text()
+    text = re.sub(r"\$\{(\w+)FunctionArn\}", r"arn:aws:lambda:eu-central-1:123456789012:function:\1", text)
+    text = text.replace("${RegistrationsTable}", "Registrations")
+    text = re.sub(r'"IntervalSeconds": \d+', '"IntervalSeconds": 1', text)
+    sfn = boto3.client("stepfunctions")
+    machine = sfn.create_state_machine(
+        name=f"{name}-{next(_executions)}", definition=text,
+        roleArn="arn:aws:iam::123456789012:role/test")["stateMachineArn"]
+    execution = sfn.start_execution(stateMachineArn=machine, input=json.dumps(event))["executionArn"]
+    deadline = time.monotonic() + 30
+    while (run := sfn.describe_execution(executionArn=execution))["status"] == "RUNNING":
+        assert time.monotonic() < deadline, "workflow did not finish"
+        time.sleep(0.02)
+    history = sfn.get_execution_history(executionArn=execution, maxResults=1000)["events"]
+    states = [e["stateEnteredEventDetails"]["name"] for e in history if "stateEnteredEventDetails" in e]
+    return run["status"], states, json.loads(run.get("output") or "null")
+
+
+def process(body, key="incoming/test.json"):
+    source = upload(body, key)
+    status, states, output = run_workflow("registration", {
+        "detail": {"bucket": {"name": source["bucket"]}, "object": {"key": source["key"]}}})
+    if status == "FAILED":
+        output = {"status": "FAILED", "items": []}
+    elif states[-1] == "DuplicateIgnored":
+        output = {"status": "DUPLICATE", "items": []}
+    return {**output, "states": states}
 
 
 def process_file(name, **kwargs):
