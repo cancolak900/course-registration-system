@@ -1,0 +1,212 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: SE4458 Assignment 3 - Serverless University Course Registration System
+
+Parameters:
+  EnableFaultInjection:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: Lets a request simulate service failures (test scenarios T9 and T10)
+
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: src/
+    Timeout: 10
+    MemorySize: 256
+    Environment:
+      Variables:
+        STUDENTS_TABLE: !Ref StudentsTable
+        COURSES_TABLE: !Ref CoursesTable
+        ENROLLMENTS_TABLE: !Ref EnrollmentsTable
+        REGISTRATIONS_TABLE: !Ref RegistrationsTable
+        ENABLE_FAULT_INJECTION: !Ref EnableFaultInjection
+
+Resources:
+  # ---------- Database (see docs/data-model.md) ----------
+  StudentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: studentId, AttributeType: S}
+        - {AttributeName: recordType, AttributeType: S}
+      KeySchema:
+        - {AttributeName: studentId, KeyType: HASH}
+        - {AttributeName: recordType, KeyType: RANGE}
+
+  CoursesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: courseId, AttributeType: S}
+        - {AttributeName: recordType, AttributeType: S}
+        - {AttributeName: semester, AttributeType: S}
+      KeySchema:
+        - {AttributeName: courseId, KeyType: HASH}
+        - {AttributeName: recordType, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: semester-index
+          KeySchema:
+            - {AttributeName: semester, KeyType: HASH}
+            - {AttributeName: courseId, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+
+  EnrollmentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: studentSemester, AttributeType: S}
+        - {AttributeName: recordType, AttributeType: S}
+      KeySchema:
+        - {AttributeName: studentSemester, KeyType: HASH}
+        - {AttributeName: recordType, KeyType: RANGE}
+
+  RegistrationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: registrationId, AttributeType: S}
+        - {AttributeName: recordType, AttributeType: S}
+        - {AttributeName: semester, AttributeType: S}
+        - {AttributeName: receivedAt, AttributeType: S}
+      KeySchema:
+        - {AttributeName: registrationId, KeyType: HASH}
+        - {AttributeName: recordType, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: semester-index
+          KeySchema:
+            - {AttributeName: semester, KeyType: HASH}
+            - {AttributeName: receivedAt, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+
+  # ---------- Storage: separate buckets, so a report can never start a registration ----------
+  IncomingBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      NotificationConfiguration:
+        EventBridgeConfiguration: {EventBridgeEnabled: true}
+
+  ReportsBucket:
+    Type: AWS::S3::Bucket
+
+  # ---------- Registration functions ----------
+  LoadRequestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.load_request.handler
+      Policies:
+        - S3ReadPolicy: {BucketName: !Ref IncomingBucket}
+
+  ClaimRegistrationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.claim_registration.handler
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref RegistrationsTable}
+
+  CheckEligibilityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.check_eligibility.handler
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref StudentsTable}
+
+  CheckTuitionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.check_tuition.handler
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref StudentsTable}
+
+  CheckPrerequisitesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.check_prerequisites.handler
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref StudentsTable}
+        - DynamoDBReadPolicy: {TableName: !Ref CoursesTable}
+
+  CheckAvailabilityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.check_availability.handler
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref CoursesTable}
+
+  ResolveScheduleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.resolve_schedule.handler
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref StudentsTable}
+        - DynamoDBReadPolicy: {TableName: !Ref EnrollmentsTable}
+
+  EnrollCourseFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.enroll_course.handler
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref StudentsTable}
+        - DynamoDBCrudPolicy: {TableName: !Ref EnrollmentsTable}
+        - DynamoDBCrudPolicy: {TableName: !Ref CoursesTable}
+
+  FinalizeRegistrationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.finalize_registration.handler
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref RegistrationsTable}
+
+  RecordFailureFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.record_failure.handler
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref RegistrationsTable}
+
+  SendNotificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.send_notification.handler
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref RegistrationsTable}
+
+  # ---------- Reporting functions ----------
+  CollectRegistrationStatsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.collect_registration_stats.handler
+      Timeout: 60
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref RegistrationsTable}
+
+  CollectSectionStatsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.collect_section_stats.handler
+      Timeout: 60
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref CoursesTable}
+
+  GenerateReportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.generate_report.handler
+      Environment:
+        Variables:
+          REPORTS_BUCKET: !Ref ReportsBucket
+      Policies:
+        - S3WritePolicy: {BucketName: !Ref ReportsBucket}
+
+Outputs:
+  StudentsTable: {Value: !Ref StudentsTable}
+  CoursesTable: {Value: !Ref CoursesTable}
+  EnrollmentsTable: {Value: !Ref EnrollmentsTable}
+  RegistrationsTable: {Value: !Ref RegistrationsTable}
+  IncomingBucket: {Value: !Ref IncomingBucket}
+  ReportsBucket: {Value: !Ref ReportsBucket}
