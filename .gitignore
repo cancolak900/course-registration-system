@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.aws-sam/
+samconfig.toml
+.env
+.DS_Store
+
+# Assignment brief and Word lock files
+*.docx
+~$*
