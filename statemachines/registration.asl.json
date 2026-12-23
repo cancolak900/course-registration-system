@@ -294,7 +294,7 @@
         "request.$": "$.loaded.request",
         "course.$": "$$.Map.Item.Value"
       },
-      "MaxConcurrency": 5,
+      "MaxConcurrency": 3,
       "ItemProcessor": {
         "ProcessorConfig": {
           "Mode": "INLINE"
