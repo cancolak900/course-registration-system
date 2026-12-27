@@ -4,6 +4,8 @@ SE 4458 – Software for Large Scale Systems, Assignment 3.
 
 Students register for courses by uploading a JSON file to Amazon S3. The upload starts an AWS Step Functions workflow that checks the student and each course, enrolls the student in the courses that pass, stores the result in DynamoDB and creates a notification. A second workflow runs on a schedule and writes a registration and occupancy report to S3.
 
+**Demonstration video:** https://www.youtube.com/watch?v=JiuirGxzXCE (in Turkish, 6 minutes)
+
 All students, courses and payments in this repository are fictional.
 
 ## Contents
