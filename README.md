@@ -20,6 +20,8 @@ All students, courses and payments in this repository are fictional.
 
 ## 1. Architecture
 
+![System architecture: registration and reporting flows](docs/architecture.png)
+
 **Registration:** S3 (`incoming/*.json`) → EventBridge rule → Step Functions → Lambda → DynamoDB
 
 **Reporting:** EventBridge Scheduler → Step Functions → Lambda → DynamoDB (read) → S3 (`reports/`)
